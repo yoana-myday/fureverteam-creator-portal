@@ -4,18 +4,22 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { createInvoicePdfBlob, getInvoiceFileName } from "@/lib/invoice-pdf";
+import { usesSupportedEnglishCharacters } from "@/lib/input-validation";
 
 type FormStep = "country" | "links" | "details" | "preview";
 
 type InvoiceFormData = {
   country: string;
-  fullName: string;
+  firstName: string;
+  lastName: string;
   creatorEmail: string;
   companyName: string;
   recipientType: "PERSON" | "BUSINESS" | "";
   bankName: string;
   bankCountry: string;
   routingNumber: string;
+  bankCode: string;
+  transitNumberBsbCode: string;
   swiftCode: string;
   accountNumber: string;
   legalCountry: string;
@@ -347,13 +351,16 @@ const usStateOptions = [
 
 const initialFormData: InvoiceFormData = {
   country: "",
-  fullName: "",
+  firstName: "",
+  lastName: "",
   creatorEmail: "",
   companyName: "",
   recipientType: "",
   bankName: "",
   bankCountry: "United States",
   routingNumber: "",
+  bankCode: "",
+  transitNumberBsbCode: "",
   swiftCode: "",
   accountNumber: "",
   legalCountry: "United States",
@@ -366,23 +373,38 @@ const initialFormData: InvoiceFormData = {
 
 function labelForKey(key: keyof InvoiceFormData): string {
   const map: Partial<Record<keyof InvoiceFormData, string>> = {
-    fullName: "Full Name",
+    country: "Country / Territory",
+    firstName: "First Name",
+    lastName: "Last Name",
     creatorEmail: "Email",
     companyName: "Company / Studio Name",
     recipientType: "Recipient Type",
     bankName: "Bank",
     bankCountry: "Bank Country / Territory",
     routingNumber: "Routing Number",
+    bankCode: "Bank Code / Institution Number",
+    transitNumberBsbCode: "Transit Number / BSB Code",
     swiftCode: "SWIFT / BIC",
     accountNumber: "Account Number",
     legalCountry: "Country / Territory",
     addressLine1: "Address Line 1",
+    addressLine2: "Address Line 2",
     city: "City",
     state: "State",
     postalCode: "Postal / ZIP Code",
   };
 
   return map[key] ?? key;
+}
+
+function capitalizeFirstLetter(value: string): string {
+  const firstLetter = value.match(/\p{L}/u);
+  if (!firstLetter || firstLetter.index === undefined) {
+    return value;
+  }
+
+  const index = firstLetter.index;
+  return `${value.slice(0, index)}${value[index].toLocaleUpperCase()}${value.slice(index + 1)}`;
 }
 
 export default function Home() {
@@ -392,8 +414,7 @@ export default function Home() {
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [isSubmittingInvoice, setIsSubmittingInvoice] = useState<boolean>(false);
-  const [isPreparingPreviewPdf, setIsPreparingPreviewPdf] = useState<boolean>(false);
-  const [previewPdfUrl, setPreviewPdfUrl] = useState<string>("");
+  const [hasConfirmedAccurateDetails, setHasConfirmedAccurateDetails] = useState<boolean>(false);
   const [invoiceMeta, setInvoiceMeta] = useState<{ invoiceNumber: string; invoiceDate: string } | null>(
     null,
   );
@@ -404,12 +425,36 @@ export default function Home() {
   const [videoLinks, setVideoLinks] = useState<string[]>([""]);
   const [videoAmounts, setVideoAmounts] = useState<string[]>([""]);
   const [linkChecks, setLinkChecks] = useState<LinkCheckItem[]>([{ status: "idle", platform: "" }]);
+  const fullName = [formData.firstName.trim(), formData.lastName.trim()].filter(Boolean).join(" ");
 
   const isUnitedStatesBankCountry = formData.bankCountry === "United States";
+  const isCanadaBankCountry = formData.bankCountry === "Canada";
+  const isAustraliaBankCountry = formData.bankCountry === "Australia";
   const isUnitedStatesAddressCountry = formData.legalCountry === "United States";
 
   const updateField = (key: keyof InvoiceFormData, value: string) => {
+    setHasConfirmedAccurateDetails(false);
     setFormData((previous) => ({ ...previous, [key]: value }));
+  };
+
+  const enforceEnglishOnlyInput = (event: FormEvent<HTMLFormElement>) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement && target.type !== "number") {
+      target.setCustomValidity(
+        usesSupportedEnglishCharacters(target.value)
+          ? ""
+          : "Please use English letters, numbers, and standard punctuation only.",
+      );
+    }
+  };
+
+  const selectRecipientType = (recipientType: "PERSON" | "BUSINESS") => {
+    setHasConfirmedAccurateDetails(false);
+    setFormData((previous) => ({
+      ...previous,
+      recipientType,
+      companyName: recipientType === "PERSON" ? "" : previous.companyName,
+    }));
   };
 
   const commitCountryField = (field: "country" | "bankCountry" | "legalCountry", inputValue: string) => {
@@ -576,6 +621,13 @@ export default function Home() {
   }, [videoLinks, cooperationCount, verifySingleLink]);
 
   const continueToInvoiceDetails = () => {
+    const invalidLinkIndex = visibleLinks.findIndex(
+      (link) => !usesSupportedEnglishCharacters(link),
+    );
+    if (invalidLinkIndex >= 0) {
+      setError(`Link ${invalidLinkIndex + 1} contains unsupported non-English characters.`);
+      return;
+    }
     if (!canSubmitLinks) {
       setError("Please wait until all links are verified.");
       return;
@@ -600,8 +652,21 @@ export default function Home() {
     !anyLinkChecking;
 
   const validateBeforePreview = () => {
+    const nonEnglishFields = (Object.keys(formData) as Array<keyof InvoiceFormData>).filter(
+      (field) =>
+        formData[field].length > 0 && !usesSupportedEnglishCharacters(formData[field]),
+    );
+    if (nonEnglishFields.length > 0) {
+      const labels = nonEnglishFields.map(labelForKey).join(", ");
+      setError(
+        `English characters only. Please correct these fields: ${labels}.`,
+      );
+      return false;
+    }
+
     const requiredFields: Array<keyof InvoiceFormData> = [
-      "fullName",
+      "firstName",
+      "lastName",
       "creatorEmail",
       "recipientType",
       "bankName",
@@ -617,8 +682,17 @@ export default function Home() {
     } else {
       requiredFields.push("swiftCode");
     }
+    if (isCanadaBankCountry) {
+      requiredFields.push("bankCode", "transitNumberBsbCode");
+    }
+    if (isAustraliaBankCountry) {
+      requiredFields.push("transitNumberBsbCode");
+    }
     if (isUnitedStatesAddressCountry) {
       requiredFields.push("state");
+    }
+    if (formData.recipientType === "BUSINESS") {
+      requiredFields.push("companyName");
     }
 
     const missing = requiredFields.filter((field) => !formData[field]?.trim());
@@ -632,29 +706,13 @@ export default function Home() {
     return true;
   };
 
-  const submitForPreview = async (event: FormEvent) => {
+  const submitForPreview = (event: FormEvent) => {
     event.preventDefault();
     if (!validateBeforePreview()) {
       return;
     }
-
-    setIsPreparingPreviewPdf(true);
     setError("");
-
-    try {
-      const nextPdfUrl = await buildPdf();
-      setPreviewPdfUrl((previousUrl) => {
-        if (previousUrl) {
-          URL.revokeObjectURL(previousUrl);
-        }
-        return nextPdfUrl;
-      });
-      setStep("preview");
-    } catch {
-      setError("Failed to generate preview PDF. Please check the form and try again.");
-    } finally {
-      setIsPreparingPreviewPdf(false);
-    }
+    setStep("preview");
   };
 
   const goToPreviousStep = () => {
@@ -667,12 +725,6 @@ export default function Home() {
       return;
     }
     if (step === "preview") {
-      setPreviewPdfUrl((previousUrl) => {
-        if (previousUrl) {
-          URL.revokeObjectURL(previousUrl);
-        }
-        return "";
-      });
       setStep("details");
     }
   };
@@ -682,33 +734,14 @@ export default function Home() {
     return Number.isFinite(amount) ? amount.toFixed(2) : "0.00";
   };
 
-  const downloadPdfFromUrl = (blobUrl: string) => {
+  const downloadPdfFromUrl = (blobUrl: string, invoiceNumber: string) => {
     const link = document.createElement("a");
     link.href = blobUrl;
-    link.download = getInvoiceFileName(formData.fullName, invoiceMeta?.invoiceNumber);
+    link.download = getInvoiceFileName(fullName, invoiceNumber);
     link.click();
   };
 
-  const buildPdf = async () => {
-    const invoiceMetaResponse = await fetch("/api/invoice-number", {
-      method: "GET",
-      cache: "no-store",
-    });
-    if (!invoiceMetaResponse.ok) {
-      throw new Error("Failed to generate invoice number.");
-    }
-    const invoiceMeta = (await invoiceMetaResponse.json()) as {
-      invoiceNumber?: string;
-      dateText?: string;
-    };
-    const invoiceNo = invoiceMeta.invoiceNumber;
-    const dateText = invoiceMeta.dateText;
-    if (!invoiceNo || !dateText) {
-      throw new Error("Invalid invoice number response.");
-    }
-
-    setInvoiceMeta({ invoiceNumber: invoiceNo, invoiceDate: dateText });
-
+  const buildPdf = async (meta: { invoiceNumber: string; invoiceDate: string }) => {
     const lineItems = videoLinks
       .slice(0, cooperationCount)
       .map((url, idx) => ({
@@ -719,13 +752,15 @@ export default function Home() {
       .filter((item) => item.url.length > 0 && item.amount > 0);
 
     const blob = await createInvoicePdfBlob({
-      invoiceNumber: invoiceNo,
-      invoiceDate: dateText,
-      fullName: formData.fullName,
+      invoiceNumber: meta.invoiceNumber,
+      invoiceDate: meta.invoiceDate,
+      fullName,
       creatorEmail: formData.creatorEmail,
       bankName: formData.bankName,
       bankCountry: formData.bankCountry,
       routingNumber: formData.routingNumber,
+      bankCode: formData.bankCode,
+      transitNumberBsbCode: formData.transitNumberBsbCode,
       swiftCode: formData.swiftCode,
       accountNumber: formData.accountNumber,
       legalCountry: formData.legalCountry,
@@ -736,29 +771,30 @@ export default function Home() {
       postalCode: formData.postalCode,
       videos: lineItems,
     });
-    return URL.createObjectURL(blob);
+    return blob;
   };
 
-  useEffect(() => {
-    return () => {
-      if (previewPdfUrl) {
-        URL.revokeObjectURL(previewPdfUrl);
-      }
-    };
-  }, [previewPdfUrl]);
+  const downloadSubmittedPdf = async (meta = invoiceMeta) => {
+    if (!meta) {
+      return;
+    }
+
+    const blob = await buildPdf(meta);
+    const pdfUrl = URL.createObjectURL(blob);
+    downloadPdfFromUrl(pdfUrl, meta.invoiceNumber);
+    window.setTimeout(() => URL.revokeObjectURL(pdfUrl), 0);
+  };
 
   const submitInvoice = async () => {
+    if (invoiceMeta || !hasConfirmedAccurateDetails) {
+      return;
+    }
+
     setIsSubmittingInvoice(true);
     setNotice("");
     setError("");
 
     try {
-      let pdfUrl = previewPdfUrl;
-      if (!pdfUrl) {
-        pdfUrl = await buildPdf();
-      }
-      downloadPdfFromUrl(pdfUrl);
-
       const response = await fetch("/api/creator-submission", {
         method: "POST",
         headers: {
@@ -766,8 +802,7 @@ export default function Home() {
         },
         body: JSON.stringify({
           ...formData,
-          invoiceNumber: invoiceMeta?.invoiceNumber,
-          invoiceDate: invoiceMeta?.invoiceDate,
+          fullName,
           videoItems: videoLinks.slice(0, cooperationCount).map((url, idx) => ({
             url,
             platform: linkChecks[idx]?.platform || "Other",
@@ -782,9 +817,29 @@ export default function Home() {
         throw new Error("Background sync failed.");
       }
 
-      setNotice("Invoice submitted successfully. PDF downloaded.");
+      const result = (await response.json()) as {
+        submissionId?: string;
+        invoiceNumber?: string;
+        invoiceDate?: string;
+      };
+      if (!result.submissionId || !result.invoiceNumber || !result.invoiceDate) {
+        throw new Error("Invalid submission confirmation.");
+      }
+
+      const submittedMeta = {
+        invoiceNumber: result.invoiceNumber,
+        invoiceDate: result.invoiceDate,
+      };
+      setInvoiceMeta(submittedMeta);
+
+      try {
+        await downloadSubmittedPdf(submittedMeta);
+        setNotice("Invoice submitted successfully. PDF downloaded.");
+      } catch {
+        setNotice("Invoice submitted successfully. Use the Download PDF button below to try the download again.");
+      }
     } catch {
-      setError("Invoice submission failed. PDF was downloaded. Please try submit again.");
+      setError("Invoice submission failed. No PDF was downloaded. Please try again.");
     } finally {
       setIsSubmittingInvoice(false);
     }
@@ -987,23 +1042,49 @@ export default function Home() {
             )}
 
             {step === "details" && (
-              <form className="invoice-form" onSubmit={submitForPreview}>
-                <label>
-                  Full Name *
-                  <input
-                    value={formData.fullName}
-                    onChange={(event) => updateField("fullName", event.target.value)}
-                    required
-                  />
-                </label>
+              <form
+                className="invoice-form"
+                onInput={enforceEnglishOnlyInput}
+                onSubmit={submitForPreview}
+              >
+                <div className="accuracy-warning" role="alert">
+                  <strong>Important: Check every payment detail before entering it.</strong>
+                  <p>
+                    English only: use English letters, numbers, and standard punctuation in every
+                    field. Other languages are not accepted.
+                  </p>
+                  <p>
+                    Use the exact legal name, recipient address, and bank information provided by
+                    your bank. Incorrect details may delay the payment or cause the bank to reject it.
+                  </p>
+                </div>
 
-                <label>
-                  Company / Studio Name
-                  <input
-                    value={formData.companyName}
-                    onChange={(event) => updateField("companyName", event.target.value)}
-                  />
-                </label>
+                <div className="row-2">
+                  <label>
+                    First Name *
+                    <input
+                      value={formData.firstName}
+                      onChange={(event) =>
+                        updateField("firstName", capitalizeFirstLetter(event.target.value))
+                      }
+                      autoCapitalize="words"
+                      autoComplete="given-name"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Last Name *
+                    <input
+                      value={formData.lastName}
+                      onChange={(event) =>
+                        updateField("lastName", capitalizeFirstLetter(event.target.value))
+                      }
+                      autoCapitalize="words"
+                      autoComplete="family-name"
+                      required
+                    />
+                  </label>
+                </div>
 
                 <label>
                   Email *
@@ -1021,18 +1102,41 @@ export default function Home() {
                     <button
                       type="button"
                       className={`choice-card ${formData.recipientType === "PERSON" ? "choice-card-active" : ""}`}
-                      onClick={() => updateField("recipientType", "PERSON")}
+                      onClick={() => selectRecipientType("PERSON")}
                     >
                       Person
                     </button>
                     <button
                       type="button"
                       className={`choice-card ${formData.recipientType === "BUSINESS" ? "choice-card-active" : ""}`}
-                      onClick={() => updateField("recipientType", "BUSINESS")}
+                      onClick={() => selectRecipientType("BUSINESS")}
                     >
                       Business
                     </button>
                   </div>
+                </label>
+
+                <label>
+                  Company / Studio Name{formData.recipientType === "BUSINESS" ? " *" : ""}
+                  <input
+                    value={formData.companyName}
+                    onChange={(event) => updateField("companyName", event.target.value)}
+                    autoComplete="organization"
+                    disabled={formData.recipientType !== "BUSINESS"}
+                    required={formData.recipientType === "BUSINESS"}
+                    placeholder={
+                      formData.recipientType === "PERSON"
+                        ? "Not applicable for Person recipients"
+                        : "Select Business to enter a company or studio name"
+                    }
+                  />
+                  <span className="field-note">
+                    {formData.recipientType === "BUSINESS"
+                      ? "Required for Business recipients."
+                      : formData.recipientType === "PERSON"
+                        ? "Company details are not collected for Person recipients."
+                        : "Choose the recipient type first."}
+                  </span>
                 </label>
 
                 <h3 className="form-section-title">Bank details</h3>
@@ -1098,6 +1202,53 @@ export default function Home() {
                   </>
                 )}
 
+                {isCanadaBankCountry && (
+                  <>
+                    <label>
+                      Bank code / institution number *
+                      <input
+                        value={formData.bankCode}
+                        onChange={(event) => updateField("bankCode", event.target.value)}
+                        placeholder="3-digit institution number"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Transit number *
+                      <input
+                        value={formData.transitNumberBsbCode}
+                        onChange={(event) =>
+                          updateField("transitNumberBsbCode", event.target.value)
+                        }
+                        placeholder="5-digit transit number"
+                        required
+                      />
+                    </label>
+                    <p className="helper-text">
+                      Both fields are required for Canadian bank payments.
+                    </p>
+                  </>
+                )}
+
+                {isAustraliaBankCountry && (
+                  <>
+                    <label>
+                      BSB code *
+                      <input
+                        value={formData.transitNumberBsbCode}
+                        onChange={(event) =>
+                          updateField("transitNumberBsbCode", event.target.value)
+                        }
+                        placeholder="6-digit BSB code"
+                        required
+                      />
+                    </label>
+                    <p className="helper-text">
+                      This field is required for Australian bank payments.
+                    </p>
+                  </>
+                )}
+
                 <label>
                   {isUnitedStatesBankCountry ? "Account number *" : "Account number / IBAN *"}
                   <input
@@ -1113,7 +1264,7 @@ export default function Home() {
                     : "Use your local account identifier for international receiving transfers."}
                 </p>
 
-                <h3 className="form-section-title">Legal address</h3>
+                <h3 className="form-section-title">Recipient address (required)</h3>
 
                 <label>
                   Country or Territory *
@@ -1207,9 +1358,7 @@ export default function Home() {
                   >
                     Back
                   </button>
-                  <button type="submit" disabled={isPreparingPreviewPdf}>
-                    {isPreparingPreviewPdf ? "Generating Preview..." : "Preview Invoice"}
-                  </button>
+                  <button type="submit">Preview Invoice</button>
                 </div>
               </form>
             )}
@@ -1218,37 +1367,121 @@ export default function Home() {
               <div className="preview-box">
                 <h2>Invoice Preview</h2>
                 <p className="helper-text">
-                  Here is the final invoice layout exactly as PDF output. Review it and submit when ready.
+                  Review the information below. The PDF is available only after the invoice is submitted successfully.
                 </p>
-                <div className="pdf-preview-shell">
-                  {isPreparingPreviewPdf ? (
-                    <p className="helper-text">Generating preview PDF...</p>
-                  ) : previewPdfUrl ? (
-                    <iframe
-                      title="Invoice PDF Preview"
-                      src={previewPdfUrl}
-                      className="pdf-preview-frame"
-                    />
-                  ) : (
-                    <p className="helper-text">Preview PDF is not ready yet. Please click back and try again.</p>
-                  )}
+                <div className="invoice-web-preview">
+                  <div className="invoice-preview-header">
+                    <div>
+                      <p className="invoice-preview-eyebrow">FureverTeam Creator Invoice</p>
+                      <h3>{invoiceMeta?.invoiceNumber ?? "Invoice number assigned after submission"}</h3>
+                    </div>
+                    <span className={invoiceMeta ? "preview-status preview-status-success" : "preview-status"}>
+                      {invoiceMeta ? "Submitted" : "Preview only"}
+                    </span>
+                  </div>
+
+                  <div className="invoice-preview-grid">
+                    <section>
+                      <h4>Creator</h4>
+                      <p>{fullName}</p>
+                      <p>{formData.creatorEmail}</p>
+                      {formData.companyName && <p>{formData.companyName}</p>}
+                    </section>
+                    <section>
+                      <h4>Payment details</h4>
+                      <p>{formData.bankName}</p>
+                      <p>{formData.bankCountry}</p>
+                      {isUnitedStatesBankCountry && <p>Routing: {formData.routingNumber}</p>}
+                      {isCanadaBankCountry && <p>Bank code: {formData.bankCode}</p>}
+                      {isCanadaBankCountry && <p>Transit: {formData.transitNumberBsbCode}</p>}
+                      {isAustraliaBankCountry && <p>BSB: {formData.transitNumberBsbCode}</p>}
+                      {!isUnitedStatesBankCountry && <p>SWIFT / BIC: {formData.swiftCode}</p>}
+                      <p>Account: {formData.accountNumber}</p>
+                    </section>
+                    <section>
+                      <h4>Recipient address</h4>
+                      <p><strong>Address Line 1:</strong> {formData.addressLine1}</p>
+                      {formData.addressLine2 && (
+                        <p><strong>Address Line 2:</strong> {formData.addressLine2}</p>
+                      )}
+                      <p><strong>City:</strong> {formData.city}</p>
+                      {formData.state && (
+                        <p><strong>State / Province / Region:</strong> {formData.state}</p>
+                      )}
+                      <p><strong>Postal / ZIP Code:</strong> {formData.postalCode}</p>
+                      <p><strong>Country / Territory:</strong> {formData.legalCountry}</p>
+                    </section>
+                  </div>
+
+                  <div className="invoice-preview-items">
+                    <div className="invoice-preview-item invoice-preview-item-heading">
+                      <span>Collaboration</span>
+                      <span>Amount (USD)</span>
+                    </div>
+                    {videoLinks.slice(0, cooperationCount).map((url, idx) => (
+                      <div className="invoice-preview-item" key={`${url}-${idx}`}>
+                        <span>
+                          {linkChecks[idx]?.platform || "Other"} · {url}
+                        </span>
+                        <span>${formatUsd(videoAmounts[idx] || "0")}</span>
+                      </div>
+                    ))}
+                    <div className="invoice-preview-total">
+                      <span>Total</span>
+                      <strong>
+                        ${videoAmounts
+                          .slice(0, cooperationCount)
+                          .reduce((sum, amount) => sum + Number(amount || 0), 0)
+                          .toFixed(2)}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
 
+                {!invoiceMeta && (
+                  <label className="accuracy-confirmation">
+                    <input
+                      type="checkbox"
+                      checked={hasConfirmedAccurateDetails}
+                      onChange={(event) => setHasConfirmedAccurateDetails(event.target.checked)}
+                    />
+                    <span>
+                      I have carefully checked the recipient name, address, bank details, account
+                      number, and collaboration amount. I confirm that all information is accurate.
+                    </span>
+                  </label>
+                )}
+
                 <div className="actions">
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={() => setStep("details")}
-                  >
-                    Edit Details
-                  </button>
-                  <button
-                    type="button"
-                    onClick={submitInvoice}
-                    disabled={isSubmittingInvoice || isPreparingPreviewPdf || !previewPdfUrl}
-                  >
-                    {isSubmittingInvoice ? "Submitting..." : "Submit Invoice"}
-                  </button>
+                  {!invoiceMeta ? (
+                    <>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => {
+                          setHasConfirmedAccurateDetails(false);
+                          setStep("details");
+                        }}
+                      >
+                        Edit Details
+                      </button>
+                      <button
+                        type="button"
+                        onClick={submitInvoice}
+                        disabled={isSubmittingInvoice || !hasConfirmedAccurateDetails}
+                      >
+                        {isSubmittingInvoice ? "Submitting..." : "Submit Invoice & Download PDF"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void downloadSubmittedPdf()}
+                      disabled={isSubmittingInvoice}
+                    >
+                      Download PDF
+                    </button>
+                  )}
                 </div>
               </div>
             )}

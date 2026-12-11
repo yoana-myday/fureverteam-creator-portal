@@ -127,6 +127,8 @@ export default function AdminPage() {
         bankName: item.bankName,
         bankCountry: item.bankCountry,
         routingNumber: item.routingNumber,
+        bankCode: item.bankCode,
+        transitNumberBsbCode: item.transitNumberBsbCode,
         swiftCode: item.swiftCode,
         accountNumber: item.accountNumber,
         legalCountry: item.legalCountry,
