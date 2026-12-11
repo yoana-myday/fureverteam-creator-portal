@@ -24,6 +24,8 @@ export type CreatorSubmission = {
   bankName: string;
   bankCountry: string;
   routingNumber: string;
+  bankCode: string;
+  transitNumberBsbCode: string;
   swiftCode: string;
   accountNumber: string;
   accountType: string;
@@ -56,6 +58,8 @@ type SubmissionRow = {
   bank_name: string;
   bank_country: string;
   routing_number: string;
+  bank_code: string;
+  transit_number_bsb_code: string;
   swift_code: string;
   account_number: string;
   account_type: string;
@@ -107,7 +111,7 @@ function getMemoryStore(): MemorySubmissionStore {
   return globalDb.__fureverMemorySubmissionStore;
 }
 
-async function ensureSubmissionTable(): Promise<void> {
+export async function ensureSubmissionTable(): Promise<void> {
   if (!hasPostgresConfig()) {
     return;
   }
@@ -131,6 +135,8 @@ async function ensureSubmissionTable(): Promise<void> {
           bank_name TEXT NOT NULL,
           bank_country TEXT NOT NULL,
           routing_number TEXT NOT NULL,
+          bank_code TEXT NOT NULL DEFAULT '',
+          transit_number_bsb_code TEXT NOT NULL DEFAULT '',
           swift_code TEXT NOT NULL,
           account_number TEXT NOT NULL,
           account_type TEXT NOT NULL,
@@ -155,6 +161,14 @@ async function ensureSubmissionTable(): Promise<void> {
       await ddlSql`
         ALTER TABLE creator_submissions
         ADD COLUMN IF NOT EXISTS bank_country TEXT NOT NULL DEFAULT ''
+      `;
+      await ddlSql`
+        ALTER TABLE creator_submissions
+        ADD COLUMN IF NOT EXISTS bank_code TEXT NOT NULL DEFAULT ''
+      `;
+      await ddlSql`
+        ALTER TABLE creator_submissions
+        ADD COLUMN IF NOT EXISTS transit_number_bsb_code TEXT NOT NULL DEFAULT ''
       `;
       await ddlSql`
         ALTER TABLE creator_submissions
@@ -190,6 +204,21 @@ async function ensureSubmissionTable(): Promise<void> {
       } catch {
         // Role may not exist yet; keep running without hard failure.
       }
+      await ddlSql`
+        CREATE TABLE IF NOT EXISTS invoice_review_receipts (
+          invoice_id TEXT NOT NULL REFERENCES creator_submissions(id),
+          phase TEXT NOT NULL CHECK (phase IN ('review', 'payment')),
+          reviewer_id TEXT NOT NULL,
+          decision TEXT NOT NULL CHECK (decision IN ('approved', 'declined', 'paid')),
+          started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          completed_at TIMESTAMPTZ,
+          state TEXT NOT NULL DEFAULT 'processing' CHECK (state IN ('processing', 'completed')),
+          PRIMARY KEY (invoice_id, phase)
+        )
+      `;
+      if (isScopedRoleMode()) {
+        await ddlSql`GRANT SELECT, INSERT, UPDATE ON invoice_review_receipts TO creator_portal_app`;
+      }
     })();
   }
   await globalDb.__fureverDbReadyPromise;
@@ -221,6 +250,8 @@ function mapRowToSubmission(row: SubmissionRow): CreatorSubmission {
     bankName: row.bank_name,
     bankCountry: row.bank_country,
     routingNumber: row.routing_number,
+    bankCode: row.bank_code,
+    transitNumberBsbCode: row.transit_number_bsb_code,
     swiftCode: row.swift_code,
     accountNumber: row.account_number,
     accountType: row.account_type,
@@ -262,6 +293,8 @@ export async function getAllSubmissions(): Promise<CreatorSubmission[]> {
       bank_name,
       bank_country,
       routing_number,
+      bank_code,
+      transit_number_bsb_code,
       swift_code,
       account_number,
       account_type,
@@ -304,6 +337,8 @@ export async function getSubmissionById(id: string): Promise<CreatorSubmission |
       bank_name,
       bank_country,
       routing_number,
+      bank_code,
+      transit_number_bsb_code,
       swift_code,
       account_number,
       account_type,
@@ -348,6 +383,8 @@ export async function addSubmission(submission: CreatorSubmission): Promise<void
       bank_name,
       bank_country,
       routing_number,
+      bank_code,
+      transit_number_bsb_code,
       swift_code,
       account_number,
       account_type,
@@ -377,6 +414,8 @@ export async function addSubmission(submission: CreatorSubmission): Promise<void
       ${submission.bankName},
       ${submission.bankCountry},
       ${submission.routingNumber},
+      ${submission.bankCode},
+      ${submission.transitNumberBsbCode},
       ${submission.swiftCode},
       ${submission.accountNumber},
       ${submission.accountType},
@@ -454,6 +493,8 @@ export async function updateSubmissionStatus(
       bank_name,
       bank_country,
       routing_number,
+      bank_code,
+      transit_number_bsb_code,
       swift_code,
       account_number,
       account_type,

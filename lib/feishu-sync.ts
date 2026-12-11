@@ -87,6 +87,8 @@ export function buildFeishuInvoiceFields(submission: CreatorSubmission): FeishuF
     银行名称: submission.bankName,
     "银行｜所在国家 / 地区": submission.bankCountry,
     "Routing Number": submission.routingNumber,
+    "Bank Code / Institution Number": submission.bankCode,
+    "Transit Number / BSB Code": submission.transitNumberBsbCode,
     "SWIFT / BIC": submission.swiftCode,
     "账户号码 / IBAN": submission.accountNumber,
     "法定国家 / 地区": submission.legalCountry,

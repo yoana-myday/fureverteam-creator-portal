@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { addSubmission, CreatorSubmission, VideoSubmissionItem } from "@/lib/submission-store";
 import { nextInvoiceNumber } from "@/lib/invoice-sequence";
+import { usesSupportedEnglishCharacters } from "@/lib/input-validation";
 
 type SubmissionBody = {
   country?: string;
@@ -12,6 +13,8 @@ type SubmissionBody = {
   bankName?: string;
   bankCountry?: string;
   routingNumber?: string;
+  bankCode?: string;
+  transitNumberBsbCode?: string;
   swiftCode?: string;
   accountNumber?: string;
   accountType?: string;
@@ -44,6 +47,8 @@ function formatSubmissionText(data: SubmissionBody): string {
     `Bank: ${data.bankName ?? "-"}`,
     `Bank Country: ${data.bankCountry ?? "-"}`,
     `Routing Number: ${data.routingNumber ?? "-"}`,
+    `Bank Code / Institution Number: ${data.bankCode ?? "-"}`,
+    `Transit Number / BSB Code: ${data.transitNumberBsbCode ?? "-"}`,
     `SWIFT / BIC: ${data.swiftCode ?? "-"}`,
     `Account Number: ${data.accountNumber ?? "-"}`,
     `Legal Country: ${data.legalCountry ?? "-"}`,
@@ -67,21 +72,77 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as SubmissionBody;
 
+    const submittedTextFields: Array<[string, string | undefined]> = [
+      ["Country / Territory", body.country],
+      ["Full Name", body.fullName],
+      ["Email", body.creatorEmail],
+      ["Company / Studio Name", body.companyName],
+      ["Recipient Type", body.recipientType],
+      ["Bank", body.bankName],
+      ["Bank Country / Territory", body.bankCountry],
+      ["Routing Number", body.routingNumber],
+      ["Bank Code / Institution Number", body.bankCode],
+      ["Transit Number / BSB Code", body.transitNumberBsbCode],
+      ["SWIFT / BIC", body.swiftCode],
+      ["Account Number", body.accountNumber],
+      ["Account Type", body.accountType],
+      ["Recipient Country / Territory", body.legalCountry],
+      ["Address Line 1", body.addressLine1],
+      ["Address Line 2", body.addressLine2],
+      ["City", body.city],
+      ["State / Province / Region", body.state],
+      ["Postal / ZIP Code", body.postalCode],
+    ];
+    const invalidTextField = submittedTextFields.find(
+      ([, value]) => value && !usesSupportedEnglishCharacters(value),
+    );
+    if (invalidTextField) {
+      return NextResponse.json(
+        { error: `English characters only: ${invalidTextField[0]}.` },
+        { status: 400 },
+      );
+    }
+    const invalidVideoIndex = body.videoItems?.findIndex((item) =>
+      [item.url, item.platform, item.campaignTag].some(
+        (value) => value && !usesSupportedEnglishCharacters(value),
+      ),
+    );
+    if (invalidVideoIndex !== undefined && invalidVideoIndex >= 0) {
+      return NextResponse.json(
+        { error: `English characters only: collaboration item ${invalidVideoIndex + 1}.` },
+        { status: 400 },
+      );
+    }
+
     const isUnitedStatesBank = body.bankCountry === "United States";
+    const isCanadaBank = body.bankCountry === "Canada";
+    const isAustraliaBank = body.bankCountry === "Australia";
     const isUnitedStatesAddress = body.legalCountry === "United States";
+    if (body.recipientType !== "PERSON" && body.recipientType !== "BUSINESS") {
+      return NextResponse.json({ error: "Missing required submission data." }, { status: 400 });
+    }
+    const recipientType = body.recipientType;
     if (
-      !body.fullName ||
-      !body.creatorEmail ||
-      !body.bankName ||
-      !body.bankCountry ||
-      !body.accountNumber ||
-      !body.addressLine1 ||
-      !body.city ||
-      !body.postalCode ||
+      !body.fullName?.trim() ||
+      !body.creatorEmail?.trim() ||
+      !body.bankName?.trim() ||
+      !body.bankCountry?.trim() ||
+      !body.accountNumber?.trim() ||
       !body.videoItems ||
       body.videoItems.length === 0
     ) {
       return NextResponse.json({ error: "Missing required submission data." }, { status: 400 });
+    }
+    if (
+      !body.legalCountry?.trim() ||
+      !body.addressLine1?.trim() ||
+      !body.city?.trim() ||
+      !body.postalCode?.trim()
+    ) {
+      return NextResponse.json(
+        { error: "A complete recipient address is required." },
+        { status: 400 },
+      );
     }
     if (isUnitedStatesBank && !body.routingNumber) {
       return NextResponse.json({ error: "Missing required submission data." }, { status: 400 });
@@ -89,9 +150,29 @@ export async function POST(request: Request) {
     if (!isUnitedStatesBank && !body.swiftCode) {
       return NextResponse.json({ error: "Missing required submission data." }, { status: 400 });
     }
+    if (isCanadaBank && (!body.bankCode || !body.transitNumberBsbCode)) {
+      return NextResponse.json(
+        { error: "Canadian bank payments require a bank code and transit number." },
+        { status: 400 },
+      );
+    }
+    if (isAustraliaBank && !body.transitNumberBsbCode) {
+      return NextResponse.json(
+        { error: "Australian bank payments require a BSB code." },
+        { status: 400 },
+      );
+    }
     if (isUnitedStatesAddress && !body.state) {
       return NextResponse.json({ error: "Missing required submission data." }, { status: 400 });
     }
+    if (recipientType === "BUSINESS" && !body.companyName?.trim()) {
+      return NextResponse.json(
+        { error: "Business recipients must provide a company or studio name." },
+        { status: 400 },
+      );
+    }
+
+    const companyName = recipientType === "BUSINESS" ? body.companyName!.trim() : "";
 
     const normalizedVideos: VideoSubmissionItem[] = body.videoItems
       .filter((item) => item.url)
@@ -114,11 +195,13 @@ export async function POST(request: Request) {
       country: body.country ?? "",
       fullName: body.fullName ?? "",
       creatorEmail: body.creatorEmail ?? "",
-      companyName: body.companyName ?? "",
-      recipientType: body.recipientType ?? "",
+      companyName,
+      recipientType,
       bankName: body.bankName ?? "",
       bankCountry: body.bankCountry ?? "",
       routingNumber: body.routingNumber ?? "",
+      bankCode: body.bankCode ?? "",
+      transitNumberBsbCode: body.transitNumberBsbCode ?? "",
       swiftCode: body.swiftCode ?? "",
       accountNumber: body.accountNumber ?? "",
       accountType: body.accountType ?? "",
@@ -155,6 +238,9 @@ export async function POST(request: Request) {
           ok: true,
           queuedForApproval: true,
           emailSent: false,
+          submissionId: submissionRecord.id,
+          invoiceNumber: submissionRecord.invoiceNumber,
+          invoiceDate: submissionRecord.invoiceDate,
           warning: "SMTP not configured; submission saved without email notification.",
         },
         { status: 200 },
@@ -180,7 +266,7 @@ export async function POST(request: Request) {
         from: `FureverTeam Creator Portal <${fromEmail}>`,
         to: ownerEmail,
         subject: `Creator Submission - ${body.fullName}`,
-        text: formatSubmissionText(body),
+        text: formatSubmissionText({ ...body, companyName }),
         replyTo: body.creatorEmail,
       });
     } catch (mailError) {
@@ -190,6 +276,9 @@ export async function POST(request: Request) {
           ok: true,
           queuedForApproval: true,
           emailSent: false,
+          submissionId: submissionRecord.id,
+          invoiceNumber: submissionRecord.invoiceNumber,
+          invoiceDate: submissionRecord.invoiceDate,
           warning: "Email send failed; submission is still saved for approval.",
         },
         { status: 200 },
@@ -203,6 +292,7 @@ export async function POST(request: Request) {
         emailSent: true,
         submissionId: submissionRecord.id,
         invoiceNumber: submissionRecord.invoiceNumber,
+        invoiceDate: submissionRecord.invoiceDate,
       },
       { status: 200 },
     );

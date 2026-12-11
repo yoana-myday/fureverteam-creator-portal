@@ -1,5 +1,7 @@
 # FureverTeam Creator Portal
 
+Internal invoice review and Free access: [authorization, revocation and rollout guide](INVOICE_REVIEW_ACCESS.md).
+
 Creator invoice collection portal with:
 
 - country-first flow
