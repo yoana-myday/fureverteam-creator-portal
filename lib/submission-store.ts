@@ -111,7 +111,7 @@ function getMemoryStore(): MemorySubmissionStore {
   return globalDb.__fureverMemorySubmissionStore;
 }
 
-async function ensureSubmissionTable(): Promise<void> {
+export async function ensureSubmissionTable(): Promise<void> {
   if (!hasPostgresConfig()) {
     return;
   }
@@ -203,6 +203,21 @@ async function ensureSubmissionTable(): Promise<void> {
         await ddlSql`GRANT SELECT ON TABLE creator_submissions TO growth_ops_app`;
       } catch {
         // Role may not exist yet; keep running without hard failure.
+      }
+      await ddlSql`
+        CREATE TABLE IF NOT EXISTS invoice_review_receipts (
+          invoice_id TEXT NOT NULL REFERENCES creator_submissions(id),
+          phase TEXT NOT NULL CHECK (phase IN ('review', 'payment')),
+          reviewer_id TEXT NOT NULL,
+          decision TEXT NOT NULL CHECK (decision IN ('approved', 'declined', 'paid')),
+          started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          completed_at TIMESTAMPTZ,
+          state TEXT NOT NULL DEFAULT 'processing' CHECK (state IN ('processing', 'completed')),
+          PRIMARY KEY (invoice_id, phase)
+        )
+      `;
+      if (isScopedRoleMode()) {
+        await ddlSql`GRANT SELECT, INSERT, UPDATE ON invoice_review_receipts TO creator_portal_app`;
       }
     })();
   }

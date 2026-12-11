@@ -1,13 +1,11 @@
 import { NextResponse } from "next/server";
-import { isAdminCodeValid } from "@/lib/admin-auth";
+import { authenticateStaff } from "@/lib/admin-auth";
+import { listReviewReceipts } from "@/lib/invoice-review";
 import { getAllSubmissions } from "@/lib/submission-store";
 
-function isAuthorized(request: Request): boolean {
-  return isAdminCodeValid(request.headers.get("x-admin-code"));
-}
-
 export async function GET(request: Request) {
-  if (!isAuthorized(request)) {
+  const staff = authenticateStaff(request);
+  if (!staff) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -22,11 +20,13 @@ export async function GET(request: Request) {
   return NextResponse.json(
     {
       submissions,
+      staff,
+      reviews: await listReviewReceipts(),
       metrics: {
         paidTotal,
         pendingPaymentTotal,
       },
     },
-    { status: 200 },
+    { status: 200, headers: { "Cache-Control": "no-store" } },
   );
 }

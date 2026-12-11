@@ -6,6 +6,8 @@ import type { CreatorSubmission, InvoiceStatus } from "@/lib/submission-store";
 import { createInvoicePdfBlob, getInvoiceFileName } from "@/lib/invoice-pdf";
 
 type AdminResponse = {
+  staff: { id: string; role: "finance" | "reviewer" };
+  reviews: Array<{ invoice_id: string; reviewer_id: string; decision: string; started_at: string; completed_at: string | null; state: string }>;
   submissions: CreatorSubmission[];
   metrics: {
     paidTotal: number;
@@ -34,6 +36,7 @@ function getStoredInvoiceMeta(item: CreatorSubmission): {
 
 export default function AdminPage() {
   const [code, setCode] = useState("");
+  const [staffId, setStaffId] = useState("finance");
   const [authed, setAuthed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -59,9 +62,13 @@ export default function AdminPage() {
     setError("");
     try {
       const response = await fetch("/api/admin/submissions", {
-        headers: { "x-admin-code": adminCode },
+        headers: { "x-admin-code": adminCode, "x-staff-id": staffId },
+        cache: "no-store",
       });
       if (response.status === 401) {
+        setAuthed(false);
+        setData(null);
+        setInvoicePreview(null);
         setError("Verification code is incorrect.");
         return false;
       }
@@ -96,11 +103,18 @@ export default function AdminPage() {
         headers: {
           "Content-Type": "application/json",
           "x-admin-code": code,
+          "x-staff-id": staffId,
         },
         body: JSON.stringify({ status }),
       });
       const result = (await response.json().catch(() => null)) as { error?: string } | null;
       if (!response.ok) {
+        if (response.status === 401) {
+          setAuthed(false);
+          setData(null);
+          setCode("");
+          setInvoicePreview(null);
+        }
         throw new Error(result?.error || "Update failed");
       }
       await fetchData(code);
@@ -183,6 +197,13 @@ export default function AdminPage() {
         <section className="admin-gate">
           <h1 className="portal-title">FureverTeam Dashboard Access</h1>
           <p className="landing-subtitle">Enter verification code to continue.</p>
+          <label>
+            Staff account
+            <select value={staffId} onChange={(event) => { setStaffId(event.target.value); setCode(""); }}>
+              <option value="finance">Finance</option>
+              <option value="free">Free - Invoice Reviewer</option>
+            </select>
+          </label>
           <input
             type="password"
             value={code}
@@ -202,7 +223,9 @@ export default function AdminPage() {
     <main className="admin-wrapper">
       <header className="admin-header">
         <h1 className="portal-title">FureverTeam Finance Dashboard</h1>
+        <p>Signed in as {data?.staff.id} ({data?.staff.role})</p>
         <div className="actions">
+          <button type="button" onClick={() => { setCode(""); setData(null); setAuthed(false); setInvoicePreview(null); }}>Sign out</button>
           <Link href="/" className="secondary-btn">
             Check creator page
           </Link>
@@ -285,12 +308,13 @@ export default function AdminPage() {
                 >
                   {preparingInvoiceId === item.id ? "Preparing Invoice..." : "View / Download Invoice"}
                 </button>
-                <button type="button" onClick={() => void updateStatus(item.id, "approved")}>
+                <button type="button" disabled={loading} onClick={() => void updateStatus(item.id, "approved")}>
                   Approve Invoice
                 </button>
                 <button
                   type="button"
                   className="danger-btn"
+                  disabled={loading}
                   onClick={() => void updateStatus(item.id, "declined")}
                 >
                   Decline Invoice
@@ -333,9 +357,9 @@ export default function AdminPage() {
                 >
                   {preparingInvoiceId === item.id ? "Preparing Invoice..." : "View / Download Invoice"}
                 </button>
-                <button type="button" onClick={() => void updateStatus(item.id, "paid")}>
+                {data?.staff.role === "finance" && <button type="button" disabled={loading} onClick={() => void updateStatus(item.id, "paid")}>
                   Mark Payment Success
-                </button>
+                </button>}
               </div>
             </article>
           ))
@@ -374,9 +398,7 @@ export default function AdminPage() {
                 >
                   {preparingInvoiceId === item.id ? "Preparing Invoice..." : "View / Download Invoice"}
                 </button>
-                <button type="button" onClick={() => void updateStatus(item.id, "pending")}>
-                  Return to Pending
-                </button>
+                <p className="helper-text">Review is final for this invoice ID. Corrections require a new invoice.</p>
               </div>
             </article>
           ))
@@ -419,6 +441,14 @@ export default function AdminPage() {
             </article>
           ))
         )}
+      </section>
+      <section className="admin-section">
+        <h2>Invoice Review History</h2>
+        {(data?.reviews ?? []).map((review) => (
+          <p key={`${review.invoice_id}-${review.started_at}`}>
+            {review.invoice_id} · {review.reviewer_id} · {review.decision} · {review.state} · {new Date(review.completed_at || review.started_at).toLocaleString()}
+          </p>
+        ))}
       </section>
     </main>
   );
