@@ -4,7 +4,31 @@
 
 Full production entry: https://fureverteam-creator-portal.netlify.app/admin
 
-Deploy this PR before enabling Free. The existing linked Netlify site is
+## Production activation verified on 2026-12-12
+
+PR #1 is merged (`bec7941`) and deployed. The active release is
+https://6b1bfb5165f33dc0fe3922b0--fureverteam-creator-portal.netlify.app/admin .
+Free's independent random credential is saved in Netlify, Production context;
+`FREE_REVIEW_ENABLED=true`. Retrieve/share the credential through the platform's
+authorized UI and the team password manager:
+https://app.netlify.com/projects/fureverteam-creator-portal/configuration/env .
+Do not copy it into source code or support logs.
+
+Live checks passed: Free GET 200 as reviewer; Finance GET 200 as finance;
+unauthenticated and forged finance identity 401; Free payment confirmation 403;
+reset-to-pending 400; the admin page displays the Free account option. The audit
+table initialized successfully. All 82 existing invoice states were unchanged
+(42 approved, 24 declined, 10 paid, 6 pending); no real review, Feishu write or
+payment was triggered by rollout checks. The audit table had zero receipts at
+verification, as expected before the first actual review.
+
+The local CLI can exit successfully without setting variables when the project
+is not linked. Also, this Netlify plan rejects Functions-only variable scopes.
+Verify variable persistence with a platform readback, use the supported default
+All scopes with Production-only values, then redeploy and verify authentication.
+No client-exposed `NEXT_PUBLIC_` credential is used.
+
+The existing linked Netlify site is
 `fureverteam-creator-portal` (site ID `a61a0570-2f75-4447-a98a-e0317ab0ad3d`).
 It builds with `npm run build` and the Netlify Next.js runtime. Existing finance
 access uses server-only `ADMIN_CODE`; PostgreSQL uses `lib/db-client.ts` and its
@@ -18,9 +42,14 @@ preserved as a separate baseline commit because Git main lagged the deployed app
    Environment variables**.
 3. Add `FREE_REVIEW_CODE`: a newly generated, unique random secret of at least
    32 characters. Use a password manager; never reuse `ADMIN_CODE`. Store it only
-   in Netlify server/Functions scope, Production context. Do not use a `NEXT_PUBLIC_`
+   in Netlify's Production context. This project's current plan requires the
+   default **All scopes** setting; **Specific scopes** requires an upgrade. Use
+   Functions-only scope if a future plan supports it. The application reads the
+   credential only on the server. Do not use a `NEXT_PUBLIC_`
    variable or place it in source code, PRs, build logs, URLs or client storage.
 4. Add `FREE_REVIEW_ENABLED` with exact value `true`, in the same scope/context.
+   In the browser UI, choose different values per deploy context and populate
+   Production only; keep other contexts empty/disabled. No plan upgrade is needed.
 5. Redeploy Production so all running functions receive the new environment.
    Keep reviewer credentials disabled in deploy previews; use separate synthetic
    data and credentials for staging.
