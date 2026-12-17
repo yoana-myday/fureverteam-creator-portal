@@ -110,7 +110,7 @@ async function verifyInstagramWithEasyKol(
         "ek-api-key": apiKey,
         "ek-api-email": apiEmail,
       },
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(30000),
       cache: "no-store",
     });
 
