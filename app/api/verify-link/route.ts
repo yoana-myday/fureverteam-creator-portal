@@ -6,6 +6,21 @@ type VerifyRequest = {
 
 type VerificationStatus = "valid" | "invalid" | "unavailable";
 
+type InstagramCheck = {
+  status: VerificationStatus;
+  authorName?: string;
+  message?: string;
+  provider?: "apify" | "easykol";
+};
+
+const instagramCache = new Map<string, { expires: number; result: InstagramCheck }>();
+const instagramInFlight = new Map<string, Promise<InstagramCheck>>();
+const INSTAGRAM_DEADLINE_MS = 30000;
+
+function isInstagramHost(host: string): boolean {
+  return host === "instagram.com" || host.endsWith(".instagram.com");
+}
+
 type EasyKolVideoData = {
   platform?: string;
   videoId?: string;
@@ -25,7 +40,7 @@ function detectPlatform(hostname: string): string {
   const host = hostname.toLowerCase();
   if (host.includes("youtube.com") || host.includes("youtu.be")) return "YouTube";
   if (host.includes("tiktok.com")) return "TikTok";
-  if (host.includes("instagram.com")) return "Instagram";
+  if (isInstagramHost(host)) return "Instagram";
   if (host.includes("twitter.com") || host.includes("x.com")) return "X";
   if (host.includes("facebook.com") || host.includes("fb.watch")) return "Facebook";
   if (host.includes("vimeo.com")) return "Vimeo";
@@ -65,16 +80,61 @@ function getInstagramMediaId(parsed: URL): string | null {
   if (!["p", "reel", "reels", "tv"].includes(parts[0] ?? "")) {
     return null;
   }
-  return parts[1] || null;
+  return parts.length === 2 && /^[A-Za-z0-9_-]+$/.test(parts[1] ?? "")
+    ? parts[1]
+    : null;
+}
+
+async function verifyInstagramWithApify(canonicalUrl: string): Promise<InstagramCheck> {
+  const token = process.env.APIFY_API_TOKEN?.trim();
+  if (!token) return { status: "unavailable" };
+  const expectedMediaId = getInstagramMediaId(new URL(canonicalUrl));
+  try {
+    const endpoint = new URL(
+      "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items",
+    );
+    // Bound both the remote run and the local wait. No automatic paid retries.
+    endpoint.search = new URLSearchParams({
+      timeout: "8", maxTotalChargeUsd: "0.01", limit: "1",
+      clean: "true", restartOnError: "false",
+    }).toString();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        directUrls: [canonicalUrl], resultsType: "details", resultsLimit: 1,
+        addParentData: false,
+      }),
+      signal: AbortSignal.timeout(10000),
+      cache: "no-store",
+    });
+    if (!response.ok) return { status: "unavailable" };
+    const payload: unknown = await response.json();
+    if (!Array.isArray(payload)) return { status: "unavailable" };
+    for (const item of payload) {
+      if (!item || typeof item !== "object" || item.error ||
+          item.shortCode !== expectedMediaId ||
+          typeof item.ownerUsername !== "string" ||
+          !/^[A-Za-z0-9._]{1,30}$/.test(item.ownerUsername)) continue;
+      if (item.url !== undefined) {
+        try {
+          const returnedUrl = new URL(item.url);
+          if (!isInstagramHost(returnedUrl.hostname) ||
+              getInstagramMediaId(returnedUrl) !== expectedMediaId) continue;
+        } catch { continue; }
+      }
+      return { status: "valid", authorName: item.ownerUsername, provider: "apify" };
+    }
+  } catch {
+    // Network failures, private content and empty/mismatched data are not verification.
+  }
+  return { status: "unavailable" };
 }
 
 async function verifyInstagramWithEasyKol(
   canonicalUrl: string,
-): Promise<{
-  status: VerificationStatus;
-  authorName?: string;
-  message?: string;
-}> {
+  timeoutMs = INSTAGRAM_DEADLINE_MS,
+): Promise<InstagramCheck> {
   const apiKey = process.env.EASYKOL_API_KEY?.trim();
   const apiEmail = process.env.EASYKOL_API_EMAIL?.trim();
   const apiBaseUrl =
@@ -110,7 +170,7 @@ async function verifyInstagramWithEasyKol(
         "ek-api-key": apiKey,
         "ek-api-email": apiEmail,
       },
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
 
@@ -134,6 +194,7 @@ async function verifyInstagramWithEasyKol(
       return {
         status: "valid",
         authorName: payload.data.authorName || undefined,
+        provider: "easykol",
       };
     }
 
@@ -156,6 +217,43 @@ async function verifyInstagramWithEasyKol(
       message: "Instagram verification is temporarily unavailable. Please try again.",
     };
   }
+}
+
+async function verifyInstagram(canonicalUrl: string): Promise<InstagramCheck> {
+  const parsed = new URL(canonicalUrl);
+  const mediaId = getInstagramMediaId(parsed);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !mediaId) {
+    return { status: "invalid" };
+  }
+  const key = mediaId;
+  const cached = instagramCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  const pending = instagramInFlight.get(key);
+  if (pending) return pending;
+
+  const task = (async () => {
+    const started = Date.now();
+    const primary = await verifyInstagramWithApify(canonicalUrl);
+    let result = primary;
+    if (primary.status !== "valid") {
+      const remaining = INSTAGRAM_DEADLINE_MS - (Date.now() - started);
+      result = remaining > 0
+        ? await verifyInstagramWithEasyKol(canonicalUrl, remaining)
+        : { status: "unavailable" };
+    }
+    if (result.status === "valid") {
+      // Best-effort per-instance cache only; bounded to avoid unbounded memory use.
+      for (const [cacheKey, entry] of instagramCache) {
+        if (entry.expires <= Date.now()) instagramCache.delete(cacheKey);
+      }
+      if (instagramCache.size >= 256) instagramCache.delete(instagramCache.keys().next().value!);
+      instagramCache.set(key, { expires: Date.now() + 10 * 60 * 1000, result });
+    }
+    return result;
+  })();
+  instagramInFlight.set(key, task);
+  try { return await task; }
+  finally { instagramInFlight.delete(key); }
 }
 
 async function verifyWithOEmbed(platform: string, canonicalUrl: string): Promise<boolean | null> {
@@ -262,14 +360,15 @@ export async function POST(request: Request) {
     const canonicalUrl = getCanonicalUrl(parsed, platform);
 
     if (platform === "Instagram") {
-      const easyKolCheck = await verifyInstagramWithEasyKol(canonicalUrl);
+      const check = await verifyInstagram(canonicalUrl);
       return NextResponse.json(
         {
-          ok: easyKolCheck.status === "valid",
-          status: easyKolCheck.status,
+          ok: check.status === "valid",
+          status: check.status,
           platform,
-          authorName: easyKolCheck.authorName,
-          message: easyKolCheck.message,
+          authorName: check.authorName,
+          message: check.message,
+          provider: check.provider,
         },
         { status: 200 },
       );
